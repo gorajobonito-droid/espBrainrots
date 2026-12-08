@@ -1,0 +1,587 @@
+--[[
+STEAL A BRAINROT - BRAINROT ESP (VISUAL)
+Arquivo: Steal_a_Brainrot_ESP.txt
+Linguagem: Luau
+Uso: overlay visual local para testar reconhecimento de modelos.
+Compatibilidade: depende de como o jogo organiza os modelos no Workspace.
+
+IMPORTANTE:
+- Este script NAO pega Brainrots, nao rouba itens e nao altera o servidor.
+- O jogo pode mudar os nomes/pastas e quebrar a deteccao.
+- A Fandom nao fornece uma lista estavel que o script consiga consultar dentro do jogo.
+- O modo por pasta/tag e mais confiavel que manter centenas de nomes manualmente.
+]]
+
+--==============================================================
+-- 01. SERVICOS
+--==============================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local CollectionService = game:GetService("CollectionService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--==============================================================
+-- 02. CONFIGURACAO
+--==============================================================
+
+local CONFIG = {
+    Enabled = true,
+    ShowNames = true,
+    ShowDistance = true,
+    ShowHighlight = true,
+
+    -- Distancia maxima em studs. 0 = sem limite.
+    MaxDistance = 0,
+
+    -- Intervalo entre varreduras completas.
+    ScanInterval = 2,
+
+    -- Se true, procura modelos dentro de pastas com nomes conhecidos.
+    DetectByFolder = true,
+
+    -- Se true, procura objetos marcados com a tag "Brainrot".
+    DetectByTag = true,
+
+    -- Se true, usa a lista de nomes abaixo como deteccao adicional.
+    DetectByName = true,
+
+    -- Cor geral do ESP.
+    HighlightColor = Color3.fromRGB(0, 255, 170),
+    TextColor = Color3.fromRGB(255, 255, 255),
+    OutlineColor = Color3.fromRGB(0, 0, 0),
+
+    -- Nomes comuns de pastas que podem conter os modelos.
+    FolderNames = {
+        ["brainrots"] = true,
+        ["brainrot"] = true,
+        ["animals"] = true,
+        ["characters"] = true,
+        ["pets"] = true,
+        ["items"] = true,
+        ["droppedbrainrots"] = true,
+    },
+
+    -- Lista inicial de nomes conhecidos.
+    -- A deteccao por pasta/tag evita depender apenas desta lista.
+    BrainrotNames = {
+        ["Noobini Pizzanini"] = true,
+        ["Lirilì Larilà"] = true,
+        ["Tim Cheese"] = true,
+        ["Fluriflura"] = true,
+        ["Talpa Di Fero"] = true,
+        ["Svinina Bombardino"] = true,
+        ["Pipi Kiwi"] = true,
+        ["Pipi Corni"] = true,
+        ["Trippi Troppi"] = true,
+        ["Gangster Footera"] = true,
+        ["Boneca Ambalabu"] = true,
+        ["Ta Ta Ta Ta Sahur"] = true,
+        ["Tric Trac Baraboom"] = true,
+        ["Bandito Bobritto"] = true,
+        ["Cacto Hipopotamo"] = true,
+        ["Pipi Avocado"] = true,
+        ["Cupcake Koala"] = true,
+        ["Cappuccino Assassino"] = true,
+        ["Trulimero Trulicina"] = true,
+        ["Bambini Crostini"] = true,
+        ["Bananita Dolphinita"] = true,
+        ["Brri Brri Bicus Dicus Bombicus"] = true,
+        ["Brr Brr Patapim"] = true,
+        ["Perochello Lemonchello"] = true,
+        ["Avocadini Guffo"] = true,
+        ["Salamino Penguino"] = true,
+        ["Ti Ti Ti Sahur"] = true,
+        ["Penguino Cocosino"] = true,
+        ["Avocadini Antilopini"] = true,
+        ["Malame Amarele"] = true,
+        ["Mangolini Parrocini"] = true,
+        ["Wombo Rollo"] = true,
+        ["Doi Doi Do"] = true,
+        ["Bombardiro Crocodilo"] = true,
+        ["Bombombini Gusini"] = true,
+        ["Cocofanto Elefanto"] = true,
+        ["Tralalero Tralala"] = true,
+        ["Tralalita Tralala"] = true,
+        ["Ballerina Cappuccina"] = true,
+        ["Chimpanzini Bananini"] = true,
+        ["Orangutini Ananassini"] = true,
+        ["Girafa Celestre"] = true,
+        ["La Vacca Saturno Saturnita"] = true,
+        ["Los Tralaleritos"] = true,
+        ["Las Tralaleritas"] = true,
+        ["Graipuss Medussi"] = true,
+        ["Cappuccino Clownino"] = true,
+        ["Matteo"] = true,
+        ["Los Crocodillitos"] = true,
+        ["Trippi Troppi Troppa Trippa"] = true,
+        ["Tung Tung Tung Sahur"] = true,
+        ["La Grande Combinasion"] = true,
+        ["Nuclearo Dinossauro"] = true,
+        ["Garama and Madundung"] = true,
+        ["Strawberry Elephant"] = true,
+        ["Meowl"] = true,
+        ["Headless Horseman"] = true,
+        ["John Pork"] = true,
+        ["Skibidi Toilet"] = true,
+        ["Spyder Elephant"] = true,
+    },
+}
+
+--==============================================================
+-- 03. ESTADO INTERNO
+--==============================================================
+
+local running = true
+local tracked = {}
+local scanConnection = nil
+local screenGui = nil
+local statusLabel = nil
+
+--==============================================================
+-- 04. FUNCOES DE TEXTO E DISTANCIA
+--==============================================================
+
+local function normalizeName(value)
+    if typeof(value) ~= "string" then
+        return ""
+    end
+
+    return string.lower(value)
+end
+
+local function getCharacterRoot()
+    local character = LocalPlayer.Character
+    if not character then
+        return nil
+    end
+
+    return character:FindFirstChild("HumanoidRootPart")
+        or character:FindFirstChild("UpperTorso")
+        or character:FindFirstChild("Torso")
+end
+
+local function getObjectPart(object)
+    if object:IsA("BasePart") then
+        return object
+    end
+
+    if object:IsA("Model") then
+        return object.PrimaryPart
+            or object:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    return nil
+end
+
+local function getDistance(object)
+    local root = getCharacterRoot()
+    local part = getObjectPart(object)
+
+    if not root or not part then
+        return math.huge
+    end
+
+    return (root.Position - part.Position).Magnitude
+end
+
+--==============================================================
+-- 05. IDENTIFICACAO DOS BRAINROTS
+--==============================================================
+
+local function isInsideBrainrotFolder(object)
+    if not CONFIG.DetectByFolder then
+        return false
+    end
+
+    local current = object.Parent
+
+    while current and current ~= Workspace do
+        if CONFIG.FolderNames[normalizeName(current.Name)] then
+            return true
+        end
+
+        current = current.Parent
+    end
+
+    return false
+end
+
+local function hasBrainrotTag(object)
+    if not CONFIG.DetectByTag then
+        return false
+    end
+
+    local current = object
+
+    while current and current ~= Workspace do
+        if CollectionService:HasTag(current, "Brainrot") then
+            return true
+        end
+
+        current = current.Parent
+    end
+
+    return false
+end
+
+local function hasKnownName(object)
+    if not CONFIG.DetectByName then
+        return false
+    end
+
+    if CONFIG.BrainrotNames[object.Name] then
+        return true
+    end
+
+    return false
+end
+
+local function isCandidate(object)
+    if not object:IsA("Model") then
+        return false
+    end
+
+    if not getObjectPart(object) then
+        return false
+    end
+
+    if hasBrainrotTag(object) then
+        return true
+    end
+
+    if isInsideBrainrotFolder(object) then
+        return true
+    end
+
+    if hasKnownName(object) then
+        return true
+    end
+
+    return false
+end
+
+--==============================================================
+-- 06. CRIACAO DO HIGHLIGHT
+--==============================================================
+
+local function createHighlight(object)
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "LocalBrainrotESP"
+    highlight.Adornee = object
+    highlight.FillColor = CONFIG.HighlightColor
+    highlight.OutlineColor = CONFIG.OutlineColor
+    highlight.FillTransparency = 0.72
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = object
+
+    return highlight
+end
+
+--==============================================================
+-- 07. CRIACAO DA ETIQUETA
+--==============================================================
+
+local function createBillboard(object)
+    local part = getObjectPart(object)
+    if not part then
+        return nil
+    end
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "LocalBrainrotLabel"
+    billboard.Adornee = part
+    billboard.Size = UDim2.fromOffset(220, 48)
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 0
+    billboard.Parent = PlayerGui
+
+    local label = Instance.new("TextLabel")
+    label.Name = "NameLabel"
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.fromScale(1, 1)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 14
+    label.TextColor3 = CONFIG.TextColor
+    label.TextStrokeColor3 = CONFIG.OutlineColor
+    label.TextStrokeTransparency = 0
+    label.TextWrapped = true
+    label.Parent = billboard
+
+    return billboard, label
+end
+
+--==============================================================
+-- 08. REGISTRO E REMOCAO
+--==============================================================
+
+local function removeESP(object)
+    local data = tracked[object]
+    if not data then
+        return
+    end
+
+    if data.Highlight then
+        data.Highlight:Destroy()
+    end
+
+    if data.Billboard then
+        data.Billboard:Destroy()
+    end
+
+    tracked[object] = nil
+end
+
+local function addESP(object)
+    if tracked[object] then
+        return
+    end
+
+    if not isCandidate(object) then
+        return
+    end
+
+    local highlight = nil
+    local billboard = nil
+    local label = nil
+
+    if CONFIG.ShowHighlight then
+        highlight = createHighlight(object)
+    end
+
+    if CONFIG.ShowNames then
+        billboard, label = createBillboard(object)
+    end
+
+    tracked[object] = {
+        Highlight = highlight,
+        Billboard = billboard,
+        Label = label,
+    }
+end
+
+--==============================================================
+-- 09. ATUALIZACAO DAS ETIQUETAS
+--==============================================================
+
+local function updateESP()
+    local count = 0
+
+    for object, data in pairs(tracked) do
+        if not object or not object.Parent then
+            removeESP(object)
+        else
+            local distance = getDistance(object)
+            local visible = CONFIG.MaxDistance <= 0
+                or distance <= CONFIG.MaxDistance
+
+            if data.Highlight then
+                data.Highlight.Enabled =
+                    CONFIG.Enabled
+                    and CONFIG.ShowHighlight
+                    and visible
+            end
+
+            if data.Billboard then
+                data.Billboard.Enabled =
+                    CONFIG.Enabled
+                    and CONFIG.ShowNames
+                    and visible
+            end
+
+            if data.Label then
+                local text = object.Name
+
+                if CONFIG.ShowDistance and distance < math.huge then
+                    text = text .. "\n" .. math.floor(distance) .. " studs"
+                end
+
+                data.Label.Text = text
+            end
+
+            if visible then
+                count += 1
+            end
+        end
+    end
+
+    if statusLabel then
+        statusLabel.Text = "BRAINROTS: " .. tostring(count)
+    end
+end
+
+--==============================================================
+-- 10. VARREDURA DO MAPA
+--==============================================================
+
+local function scanWorkspace()
+    if not running then
+        return
+    end
+
+    for _, object in ipairs(Workspace:GetDescendants()) do
+        if object:IsA("Model") then
+            addESP(object)
+        end
+    end
+
+    updateESP()
+end
+
+--==============================================================
+-- 11. INTERFACE SIMPLES
+--==============================================================
+
+local function createInterface()
+    screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "BrainrotESP_Interface"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.Parent = PlayerGui
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.Size = UDim2.fromOffset(210, 116)
+    panel.Position = UDim2.new(0, 16, 0.35, 0)
+    panel.BackgroundColor3 = Color3.fromRGB(20, 20, 27)
+    panel.BorderSizePixel = 0
+    panel.Parent = screenGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.Size = UDim2.new(1, -12, 0, 28)
+    title.Position = UDim2.fromOffset(6, 4)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.Text = "BRAINROT ESP"
+    title.TextSize = 15
+    title.TextColor3 = Color3.fromRGB(0, 255, 170)
+    title.Parent = panel
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.Name = "Status"
+    statusLabel.Size = UDim2.new(1, -12, 0, 22)
+    statusLabel.Position = UDim2.fromOffset(6, 34)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.Text = "BRAINROTS: 0"
+    statusLabel.TextSize = 12
+    statusLabel.TextColor3 = Color3.new(1, 1, 1)
+    statusLabel.Parent = panel
+
+    local toggle = Instance.new("TextButton")
+    toggle.Name = "Toggle"
+    toggle.Size = UDim2.new(1, -16, 0, 32)
+    toggle.Position = UDim2.fromOffset(8, 68)
+    toggle.BackgroundColor3 = Color3.fromRGB(0, 145, 100)
+    toggle.BorderSizePixel = 0
+    toggle.Font = Enum.Font.GothamBold
+    toggle.Text = "ESP: LIGADO"
+    toggle.TextSize = 12
+    toggle.TextColor3 = Color3.new(1, 1, 1)
+    toggle.Parent = panel
+
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.CornerRadius = UDim.new(0, 7)
+    toggleCorner.Parent = toggle
+
+    toggle.MouseButton1Click:Connect(function()
+        CONFIG.Enabled = not CONFIG.Enabled
+
+        if CONFIG.Enabled then
+            toggle.Text = "ESP: LIGADO"
+            toggle.BackgroundColor3 = Color3.fromRGB(0, 145, 100)
+        else
+            toggle.Text = "ESP: DESLIGADO"
+            toggle.BackgroundColor3 = Color3.fromRGB(150, 55, 55)
+        end
+
+        updateESP()
+    end)
+end
+
+--==============================================================
+-- 12. EVENTOS DE ENTRADA E SAIDA
+--==============================================================
+
+Workspace.DescendantAdded:Connect(function(object)
+    if object:IsA("Model") then
+        task.wait(0.15)
+        addESP(object)
+    end
+end)
+
+Workspace.DescendantRemoving:Connect(function(object)
+    if tracked[object] then
+        removeESP(object)
+    end
+end)
+
+--==============================================================
+-- 13. LIMPEZA
+--==============================================================
+
+local function cleanup()
+    running = false
+
+    for object in pairs(tracked) do
+        removeESP(object)
+    end
+
+    if screenGui then
+        screenGui:Destroy()
+        screenGui = nil
+    end
+
+    if scanConnection then
+        scanConnection:Disconnect()
+        scanConnection = nil
+    end
+end
+
+--==============================================================
+-- 14. INICIALIZACAO
+--==============================================================
+
+createInterface()
+scanWorkspace()
+
+task.spawn(function()
+    while running do
+        task.wait(CONFIG.ScanInterval)
+        scanWorkspace()
+    end
+end)
+
+RunService.Heartbeat:Connect(function()
+    if running then
+        updateESP()
+    end
+end)
+
+--==============================================================
+-- 15. NOTA DE COMPATIBILIDADE
+--==============================================================
+
+-- Se nenhum Brainrot aparecer:
+-- 1. O jogo pode guardar os modelos em uma pasta com outro nome.
+-- 2. O nome real do modelo pode ser diferente do nome exibido.
+-- 3. O modelo pode ser criado apenas no servidor e nao replicar detalhes.
+-- 4. A estrutura interna do jogo pode ter mudado.
+--
+-- Para adaptar:
+-- - Descubra o nome da pasta que contem os modelos.
+-- - Adicione esse nome em CONFIG.FolderNames.
+-- - Ou adicione nomes exatos em CONFIG.BrainrotNames.
+--
+-- Este arquivo nao consulta a Fandom durante a partida.
+-- A lista da wiki muda com as atualizacoes do jogo.
